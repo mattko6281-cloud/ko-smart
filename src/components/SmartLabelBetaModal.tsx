@@ -350,10 +350,14 @@ export function SmartLabelBetaModal({
     activeProposal.status === "recommended"
       ? hasUnresolvedIssues
         ? "추천 완료 (2차 검증 통과 · 일부 기존 미해결 충돌 존재)"
+        : centralMeta?.used
+        ? "중앙 기하·라벨 정제 및 의미·무충돌 검증 완료"
         : "추천 완료 (2차 검증 통과)"
       : activeProposal.status === "unchanged"
       ? maOpt?.detected && maOpt.classificationCode === "type2-user-confirm-required"
         ? "원본 위치 유지 (유형 2: 다중 추상 함수 기본 Hold — 아래에서 대응 선택 가능)"
+        : (centralMeta?.reviewReasons?.length ?? 0) > 0
+        ? "원본 안전 보존 — 각도·동일각 기호 귀속 또는 안전 조건 확인 필요 (자동 적용 보류)"
         : hasUnresolvedIssues
         ? "원본 위치 유지 (미해결 충돌 감지)"
         : "원본 위치 유지"
@@ -1430,13 +1434,77 @@ export function SmartLabelBetaModal({
                 {activeProposal.safeShrinkOption?.applied
                   ? ` (축소 -${activeProposal.safeShrinkOption.shrunkPt}pt)`
                   : ""}{" "}
-                · 2차 검증: {activeProposal.verified ? "통과 (Verified)" : "미적용"}
+                · 2차 검증:{" "}
+                {activeProposal.verified
+                  ? "통과 (Verified)"
+                  : (centralMeta?.reviewReasons?.length ?? 0) > 0
+                  ? "보류 (귀속·안전 확인 필요)"
+                  : "미적용"}
               </span>
             </div>
             <p className="leading-relaxed" data-testid="smart-label-status-message">
               {activeProposal.message}
             </p>
           </div>
+
+          {centralMeta && (
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                centralMeta.connectionState === "CONNECTED"
+                  ? activeProposal.canApply
+                    ? "border-emerald-300 bg-emerald-50/70 text-emerald-950"
+                    : (centralMeta.reviewReasons?.length ?? 0) > 0
+                    ? "border-amber-300 bg-amber-50/80 text-amber-950"
+                    : "border-sky-300 bg-sky-50/70 text-sky-950"
+                  : "border-rose-300 bg-rose-50 text-rose-950"
+              }`}
+              data-testid="central-engine-status-banner"
+              data-central-fingerprint={centralMeta.engineFingerprint || ""}
+              data-central-state={centralMeta.connectionState || ""}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                  <span>
+                    {centralMeta.connectionState === "CONNECTED"
+                      ? "🏛️ 중앙 Figure Factory 엔진 연동됨"
+                      : "⚠️ 중앙 Figure Factory 미연결 · 원본 보존"}
+                  </span>
+                  {centralMeta.geometryEngineVersion && (
+                    <span className="rounded border border-current/25 bg-white/75 px-1.5 py-0.5 text-[10px] font-semibold">
+                      {centralMeta.geometryEngineVersion}
+                    </span>
+                  )}
+                  {(centralMeta.leaderCount ?? 0) > 0 && (
+                    <span className="rounded border border-emerald-400 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                      3차 Bézier 곡선 지시선 {centralMeta.leaderCount}건
+                    </span>
+                  )}
+                  {centralMeta.cacheHit && (
+                    <span className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                      캐시 적중
+                    </span>
+                  )}
+                </div>
+                {centralMeta.engineFingerprint && (
+                  <span
+                    className="font-mono text-[10px] opacity-80"
+                    data-testid="central-engine-fingerprint"
+                  >
+                    {centralMeta.engineFingerprint}
+                  </span>
+                )}
+              </div>
+              {centralMeta.reviewReasons && centralMeta.reviewReasons.length > 0 && (
+                <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
+                  {centralMeta.reviewReasons.map((r, idx) => (
+                    <li key={`mc-${r.code}-${idx}`}>
+                      [{r.code}] {r.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
 
           {/* Unit 3-B 서버 비활성화 상태 안내 배너 */}
           {activeEngineVersion === "v0.2.2-beta" && !effectiveUnit3BServerEnabled && (
