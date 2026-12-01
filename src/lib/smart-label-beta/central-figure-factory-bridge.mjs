@@ -545,11 +545,33 @@ export async function handleSmartLabelCentralPost(requestBody, deps) {
     collisionDiagnostics: {
       measurementComplete: true,
       hasUnresolvedCollisions: !isVerifiedApplicable && reviewReasons.length > 0,
+      allCollisionsResolved: isVerifiedApplicable || (reviewReasons.length === 0 && finalCollisionCount === 0),
       counts: {
+        resolved: isVerifiedApplicable ? totalMovedCount : 0,
         newlyIntroduced: 0,
         preExistingUnresolved: !isVerifiedApplicable ? reviewReasons.length : finalCollisionCount,
+        unmeasuredNodes: 0,
         finalTotal: finalCollisionCount,
       },
+      resolvedCollisions: isVerifiedApplicable
+        ? (Array.isArray(geoReport?.appliedFixes) ? geoReport.appliedFixes : []).slice(0, 20).map((fx, idx) => ({
+            key: `central-fix-${idx}`,
+            nodeLabel: String(fx?.kind || fx?.target || `보정 #${idx + 1}`),
+            description: String(fx?.detail || fx?.reason || fx?.kind || "중앙 기하·라벨 정제 적용"),
+          }))
+        : [],
+      preExistingUnresolvedCollisions: !isVerifiedApplicable
+        ? reviewReasons.map((r, idx) => ({
+            key: `${r.code || "review"}-${idx}`,
+            nodeLabel: String(r.stage || "중앙검수"),
+            nodeRole: "geometry",
+            autoMoveTarget: false,
+            description: sanitizeBridgeErrorText(r.message || r.code || "검수 필요"),
+            reason: "원본 안전 보존 (적용 보류)",
+          }))
+        : [],
+      newlyIntroducedCollisions: [],
+      unmeasuredNodes: [],
     },
     centralEngine: {
       used: true,

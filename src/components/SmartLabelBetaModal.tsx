@@ -2354,12 +2354,31 @@ export function SmartLabelBetaModal({
           )}
 
           {/* 겹침 및 충돌 진단 리포트 */}
-          {diag && (
+          {diag && (() => {
+            const diagCounts = {
+              resolved: diag.counts?.resolved ?? 0,
+              newlyIntroduced: diag.counts?.newlyIntroduced ?? 0,
+              preExistingUnresolved: diag.counts?.preExistingUnresolved ?? 0,
+              unmeasuredNodes: diag.counts?.unmeasuredNodes ?? 0,
+              origTrueInk: diag.counts?.origTrueInk,
+              finalTrueInk: diag.counts?.finalTrueInk,
+              origBboxOnly: diag.counts?.origBboxOnly,
+              finalBboxOnly: diag.counts?.finalBboxOnly,
+            };
+            const resolvedList = Array.isArray(diag.resolvedCollisions) ? diag.resolvedCollisions : [];
+            const unresolvedList = Array.isArray(diag.preExistingUnresolvedCollisions)
+              ? diag.preExistingUnresolvedCollisions
+              : [];
+            const newCollisionsList = Array.isArray(diag.newlyIntroducedCollisions)
+              ? diag.newlyIntroducedCollisions
+              : [];
+            const unmeasuredList = Array.isArray(diag.unmeasuredNodes) ? diag.unmeasuredNodes : [];
+            return (
             <div
               className={`rounded-lg border p-3.5 text-xs ${
-                diag.counts.newlyIntroduced > 0
+                diagCounts.newlyIntroduced > 0
                   ? "border-rose-300 bg-rose-50/70"
-                  : diag.counts.preExistingUnresolved > 0 || diag.counts.unmeasuredNodes > 0
+                  : diagCounts.preExistingUnresolved > 0 || diagCounts.unmeasuredNodes > 0
                   ? "border-amber-300 bg-amber-50/50"
                   : "border-slate-200 bg-white"
               }`}
@@ -2371,43 +2390,43 @@ export function SmartLabelBetaModal({
                 </h4>
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                    해결된 충돌: {diag.counts.resolved}건
+                    해결된 충돌: {diagCounts.resolved}건
                   </span>
                   <span
                     className={`rounded px-2 py-0.5 font-semibold ${
-                      diag.counts.preExistingUnresolved > 0
+                      diagCounts.preExistingUnresolved > 0
                         ? "bg-amber-200 text-amber-900"
                         : "bg-slate-100 text-slate-600"
                     }`}
                   >
-                    미해결 충돌 (기존 존재): {diag.counts.preExistingUnresolved}건
+                    미해결 충돌 (기존 존재): {diagCounts.preExistingUnresolved}건
                   </span>
-                  {typeof diag.counts.finalTrueInk === "number" && (
+                  {typeof diagCounts.finalTrueInk === "number" && (
                     <span className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
-                      글자 침범(true-ink): {diag.counts.origTrueInk ?? 0}➔{diag.counts.finalTrueInk}건 · 박스 근접:{" "}
-                      {diag.counts.origBboxOnly ?? 0}➔{diag.counts.finalBboxOnly ?? 0}건
+                      글자 침범(true-ink): {diagCounts.origTrueInk ?? 0}➔{diagCounts.finalTrueInk}건 · 박스 근접:{" "}
+                      {diagCounts.origBboxOnly ?? 0}➔{diagCounts.finalBboxOnly ?? 0}건
                     </span>
                   )}
-                  {diag.counts.newlyIntroduced > 0 && (
+                  {diagCounts.newlyIntroduced > 0 && (
                     <span className="rounded bg-rose-200 px-2 py-0.5 font-semibold text-rose-900">
-                      차단된 신규 충돌: {diag.counts.newlyIntroduced}건
+                      차단된 신규 충돌: {diagCounts.newlyIntroduced}건
                     </span>
                   )}
-                  {diag.counts.unmeasuredNodes > 0 && (
+                  {diagCounts.unmeasuredNodes > 0 && (
                     <span className="rounded bg-amber-200 px-2 py-0.5 font-semibold text-amber-900">
-                      측정 미확인 노드: {diag.counts.unmeasuredNodes}개
+                      측정 미확인 노드: {diagCounts.unmeasuredNodes}개
                     </span>
                   )}
                 </div>
               </div>
 
               {/* 해결된 충돌 목록 */}
-              {diag.resolvedCollisions.length > 0 && (
+              {resolvedList.length > 0 && (
                 <div className="mb-2 space-y-1">
                   <div className="text-[11px] font-bold text-emerald-800">
-                    ✅ 이번 정렬로 해결된 겹침 ({diag.resolvedCollisions.length}건)
+                    ✅ 이번 정렬로 해결된 겹침 ({resolvedList.length}건)
                   </div>
-                  {diag.resolvedCollisions.map((item) => (
+                  {resolvedList.map((item) => (
                     <div
                       key={`resolved-${item.key}`}
                       className="rounded border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900"
@@ -2422,13 +2441,13 @@ export function SmartLabelBetaModal({
               )}
 
               {/* 미해결 충돌 (원본부터 존재) */}
-              {diag.preExistingUnresolvedCollisions.length > 0 && (
+              {unresolvedList.length > 0 && (
                 <div className="mb-2 space-y-1" data-testid="smart-label-unresolved-collisions">
                   <div className="text-[11px] font-bold text-amber-900">
                     ⚠️ 미해결 충돌 — 원본부터 존재하며 자동 이동으로 해소되지 않은 항목 (
-                    {diag.preExistingUnresolvedCollisions.length}건)
+                    {unresolvedList.length}건)
                   </div>
-                  {diag.preExistingUnresolvedCollisions.map((item) => (
+                  {unresolvedList.map((item) => (
                     <div
                       key={`unresolved-${item.key}`}
                       className="rounded border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] text-amber-950"
@@ -2459,12 +2478,12 @@ export function SmartLabelBetaModal({
               )}
 
               {/* 차단된 신규 충돌 */}
-              {diag.newlyIntroducedCollisions.length > 0 && (
+              {newCollisionsList.length > 0 && (
                 <div className="mb-2 space-y-1" data-testid="smart-label-new-collisions">
                   <div className="text-[11px] font-bold text-rose-900">
-                    🛑 안전성 검증에서 차단된 신규 충돌 ({diag.newlyIntroducedCollisions.length}건)
+                    🛑 안전성 검증에서 차단된 신규 충돌 ({newCollisionsList.length}건)
                   </div>
-                  {diag.newlyIntroducedCollisions.map((item) => (
+                  {newCollisionsList.map((item) => (
                     <div
                       key={`new-${item.key}`}
                       className="rounded border border-rose-300 bg-white px-2.5 py-1.5 text-[11px] text-rose-900"
@@ -2479,12 +2498,12 @@ export function SmartLabelBetaModal({
               )}
 
               {/* 측정 미확인 노드 */}
-              {diag.unmeasuredNodes.length > 0 && (
+              {unmeasuredList.length > 0 && (
                 <div className="space-y-1" data-testid="smart-label-unmeasured-nodes">
                   <div className="text-[11px] font-bold text-amber-900">
-                    ⚠️ SVG 바운딩 박스 측정 미확인 노드 ({diag.unmeasuredNodes.length}개)
+                    ⚠️ SVG 바운딩 박스 측정 미확인 노드 ({unmeasuredList.length}개)
                   </div>
-                  {diag.unmeasuredNodes.map((u) => (
+                  {unmeasuredList.map((u) => (
                     <div
                       key={`unmeasured-${u.id}`}
                       className="rounded border border-amber-200 bg-white px-2.5 py-1 text-[11px] text-slate-700"
@@ -2500,14 +2519,15 @@ export function SmartLabelBetaModal({
 
               {diag.allCollisionsResolved &&
                 diag.measurementComplete &&
-                diag.resolvedCollisions.length === 0 &&
-                diag.newlyIntroducedCollisions.length === 0 && (
+                resolvedList.length === 0 &&
+                newCollisionsList.length === 0 && (
                   <p className="text-[11px] text-slate-600">
                     측정된 모든 함수식 라벨과 일반 노드(x, y, O, 점 라벨 등)에서 겹침이나 선 침범이 감지되지 않았습니다.
                   </p>
                 )}
             </div>
-          )}
+            );
+          })()}
 
           {/* 원본 vs 추천 결과 SVG 비교 화면 (메인 svgUrl 과 완전히 분리) */}
           {(activeProposal.preview?.originalSvgDataUri ||
