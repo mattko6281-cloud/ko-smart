@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/auth";
-import { handleSmartLabelGet, handleSmartLabelPost } from "@/lib/smart-label-beta";
+import {
+  handleSmartLabelCentralGet,
+  handleSmartLabelCentralPost,
+} from "@/lib/smart-label-beta/central-figure-factory-bridge";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
 };
 
 export async function GET() {
-  const result = await handleSmartLabelGet({
+  const result = await handleSmartLabelCentralGet({
     getSession: () => auth(),
     env: process.env,
   });
@@ -37,7 +41,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await handleSmartLabelPost(parsedBody, {
+  const result = await handleSmartLabelCentralPost(parsedBody, {
     getSession: () => auth(),
     env: process.env,
   });

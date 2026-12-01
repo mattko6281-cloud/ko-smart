@@ -318,6 +318,20 @@ export function SmartLabelBetaModal({
   const hasUnresolvedIssues =
     Boolean(diag) &&
     (Boolean(diag?.hasUnresolvedCollisions) || !Boolean(diag?.measurementComplete));
+  const centralMeta = (activeProposal as any)?.centralEngine as
+    | {
+        used?: boolean;
+        connectionState?: string;
+        engineFingerprint?: string | null;
+        centralStatus?: string;
+        decisionCode?: string;
+        cacheHit?: boolean;
+        geometryEngineVersion?: string | null;
+        appliedFixesCount?: number;
+        leaderCount?: number;
+        reviewReasons?: Array<{ stage: string; code: string; message: string }>;
+      }
+    | undefined;
 
   const statusTone =
     activeProposal.status === "recommended"
@@ -758,6 +772,66 @@ export function SmartLabelBetaModal({
                 )}
               </div>
             </div>
+
+            {centralMeta && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${
+                  centralMeta.connectionState === "CONNECTED"
+                    ? activeProposal.canApply
+                      ? "border-emerald-300 bg-emerald-50/70 text-emerald-950"
+                      : (centralMeta.reviewReasons?.length ?? 0) > 0
+                      ? "border-amber-300 bg-amber-50/80 text-amber-950"
+                      : "border-sky-300 bg-sky-50/70 text-sky-950"
+                    : "border-rose-300 bg-rose-50 text-rose-950"
+                }`}
+                data-testid="central-engine-status-banner"
+                data-central-fingerprint={centralMeta.engineFingerprint || ""}
+                data-central-state={centralMeta.connectionState || ""}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                    <span>
+                      {centralMeta.connectionState === "CONNECTED"
+                        ? "🏛️ 중앙 Figure Factory 엔진 연동됨"
+                        : "⚠️ 중앙 Figure Factory 미연결 · 원본 보존"}
+                    </span>
+                    {centralMeta.geometryEngineVersion && (
+                      <span className="rounded border border-current/25 bg-white/75 px-1.5 py-0.5 text-[10px] font-semibold">
+                        {centralMeta.geometryEngineVersion}
+                      </span>
+                    )}
+                    {(centralMeta.leaderCount ?? 0) > 0 && (
+                      <span className="rounded border border-emerald-400 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-emerald-900">
+                        3차 Bézier 곡선 지시선 {centralMeta.leaderCount}건
+                      </span>
+                    )}
+                    {centralMeta.cacheHit && (
+                      <span className="rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        캐시 적중
+                      </span>
+                    )}
+                  </div>
+                  {centralMeta.engineFingerprint && (
+                    <span
+                      className="font-mono text-[10px] opacity-80"
+                      data-testid="central-engine-fingerprint"
+                    >
+                      {centralMeta.engineFingerprint}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] leading-relaxed">{activeProposal.message}</div>
+                {centralMeta.reviewReasons && centralMeta.reviewReasons.length > 0 && (
+                  <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
+                    {centralMeta.reviewReasons.map((r, idx) => (
+                      <li key={`${r.code}-${idx}`}>
+                        [{r.code}] {r.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
             {/* Mode B 전용: 고급 옵션 일괄 선택 바 (1회 요청으로 일괄 적용) */}
             {activeUiMode === "B" && (
