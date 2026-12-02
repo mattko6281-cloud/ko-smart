@@ -21,7 +21,7 @@ import {
   verifyDeveloperSession,
 } from "./kroki-recommend.mjs";
 
-export const WEB_CENTRAL_BRIDGE_VERSION = "1.0.2-central-figure-factory-bridge";
+export const WEB_CENTRAL_BRIDGE_VERSION = "1.0.3-central-figure-factory-bridge";
 
 function svgToDataUri(svgText) {
   return `data:image/svg+xml;base64,${Buffer.from(String(svgText || ""), "utf8").toString("base64")}`;
@@ -421,7 +421,33 @@ export async function handleSmartLabelCentralPost(requestBody, deps) {
   const recReport = centralRes.recommendationReport || null;
   const geoReport = centralRes.geometryAnnotationReport || null;
   const slSummary = centralRes.smartLabelSummary || null;
-  const reviewReasons = Array.isArray(centralRes.reviewReasons) ? centralRes.reviewReasons : [];
+  const rawReviewReasons = Array.isArray(centralRes.reviewReasons) ? centralRes.reviewReasons : [];
+  const hasGeometryStageReviews = rawReviewReasons.some((r) =>
+    String(r?.stage || "").startsWith("geometry-")
+  );
+  // 1단계(좌표축 함수 그래프 검사기) 안내와 2단계(중앙 평면기하 엔진) 보류 사유가 섞여 오해되지 않도록 검사기 출처·적용 범위를 구분한다(단, 보류 건수를 0으로 줄여 허위 PASS를 만들지 않음).
+  const reviewReasons = rawReviewReasons.map((r) => {
+    if (geoReport && r?.stage === "smart-label" && r?.code === "unsupported-figure-type") {
+      if (geoReport.supported || hasGeometryStageReviews) {
+        return {
+          ...r,
+          stage: "axis-stage-scope",
+          code: "AXIS_STAGE_BYPASSED_FOR_PLANAR_GEOMETRY",
+          message:
+            "[검사 범위 구분] 좌표축 함수 그래프 전용 1단계 검사기는 건너뛰고, 중앙 평면기하 엔진(2단계)이 이 무축 도형을 직접 검사하여 아래 귀속·안전 보류 사유로 원본을 유지했습니다.",
+        };
+      }
+      return {
+        ...r,
+        stage: "geometry-preserved-scope",
+        code: "PRESERVED_NON_AXIS_GEOMETRY_SCOPE",
+        message: `[검사 범위 구분] 좌표축 함수 그래프가 아니며 중앙 기하 보존 대상(${
+          geoReport.reasonCode || "원본 유지"
+        })에 해당하므로 자동 재배치 없이 원본 구조를 안전 보존합니다.`,
+      };
+    }
+    return r;
+  });
   const decisionCode = recReport?.decisionCode || geoReport?.decisionCode || geoReport?.reasonCode || centralStatus;
 
   const isUnsupportedGeometry =
