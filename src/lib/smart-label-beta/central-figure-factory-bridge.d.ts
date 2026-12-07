@@ -13,6 +13,12 @@ export interface CentralEngineConnectionConfig {
   explicitLegacyFallback: boolean;
 }
 
+export interface CentralSelectionCapabilities {
+  canAutoApply: boolean;
+  canPreviewCandidates: boolean;
+  canConfirmAndApply: boolean;
+}
+
 export interface CentralEngineBridgeMetadata {
   used: boolean;
   connectionState:
@@ -25,12 +31,16 @@ export interface CentralEngineBridgeMetadata {
     | "AUTH_FAILED"
     | "UPSTREAM_ERROR";
   bridgeVersion: string;
+  requestId?: string | null;
   engineFingerprint: string | null;
   centralStatus?: string;
   decisionCode?: string;
   cacheHit?: boolean;
   geometryEngineVersion?: string | null;
   adapterVersion?: string | null;
+  figureDomain?: string | null;
+  selectionCapabilities?: CentralSelectionCapabilities | null;
+  selectionOutcome?: Record<string, any> | null;
   appliedFixesCount?: number;
   appliedFixes?: Array<{ ruleId: string; description: string }>;
   leaderCount?: number;
@@ -65,5 +75,15 @@ export function handleSmartLabelCentralPost(
   }
 ): Promise<{
   httpStatus: number;
-  body: (SmartLabelBetaResponse & { centralEngine?: CentralEngineBridgeMetadata }) | Record<string, any>;
+  body:
+    | (SmartLabelBetaResponse & {
+        canAutoApply?: boolean;
+        canPreviewCandidates?: boolean;
+        canConfirmAndApply?: boolean;
+        requiresCentralConfirmOnApply?: boolean;
+        candidateSelectionPayload?: Record<string, any> | null;
+        centralConfirmationVerified?: boolean;
+        centralEngine?: CentralEngineBridgeMetadata;
+      })
+    | Record<string, any>;
 }>;

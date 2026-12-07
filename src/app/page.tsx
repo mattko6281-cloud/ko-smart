@@ -38,6 +38,9 @@ import {
   SMART_LABEL_BUTTON_PULSE_DURATION_MS,
   buildModeASafePresetOptions,
   isStaleSmartLabelResponse,
+  resolveInitialPreviewActions,
+  resolveActiveProposalForMultiAbstractChoice,
+  evaluateProposalApplicability,
   applyApprovedProposal,
   restoreOriginalFromBackup,
   evaluateAndRecordSmartLabelUpdateNotice,
@@ -761,8 +764,9 @@ export default function Home() {
         toast.error(data.message || data.error || "스마트 라벨 베타 요청이 거부되었습니다.");
         return;
       }
-      setMultiAbstractActionBeta("hold");
-      setLineNameActionBeta("hold");
+      const initActions = resolveInitialPreviewActions(data);
+      setMultiAbstractActionBeta(initActions.multiAbstractAction);
+      setLineNameActionBeta(initActions.lineNameAction);
       setSmartLabelProposal(data as SmartLabelBetaResponse);
     } catch {
       toast.error("스마트 라벨 서버 통신 중 오류가 발생했습니다. 기존 코드는 안전하게 유지됩니다.");
@@ -843,10 +847,99 @@ export default function Home() {
     }
   };
 
-  const handleApproveSmartLabel = () => {
-    const result = applyApprovedProposal(smartLabelProposal, rawInput, {
+  const handleApproveSmartLabel = async () => {
+    const preCheck = evaluateProposalApplicability(smartLabelProposal, rawInput, {
       multiAbstractAction: multiAbstractActionBeta,
       lineNameAction: lineNameActionBeta,
+    });
+    if (!preCheck.allowed) {
+      toast.error(preCheck.reason || "추천 결과를 적용할 수 없습니다.");
+      return;
+    }
+
+    const activeVariant: any = resolveActiveProposalForMultiAbstractChoice(
+      smartLabelProposal,
+      multiAbstractActionBeta,
+      lineNameActionBeta
+    );
+
+    let proposalForApply: any = smartLabelProposal;
+    let confirmedCandidateId: string | null = null;
+    let centralRequestId: string | null = activeVariant?.centralEngine?.requestId || null;
+
+    if (activeVariant?.requiresCentralConfirmOnApply && activeVariant?.candidateSelectionPayload) {
+      const snapshotCode = rawInput;
+      const reqSeq = ++smartLabelRequestSeqRef.current;
+      setIsSmartLabelLoading(true);
+      try {
+        const res = await fetch("/api/smart-label/recommend", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tikz: snapshotCode,
+            inputHash: smartLabelProposal?.inputHash || undefined,
+            candidateSelection: activeVariant.candidateSelectionPayload,
+            applyAxis: uiModeBeta === "A" ? modeAApplyAxis : applyAxisBeta,
+            applySafeShrink: applySafeShrinkBeta,
+            applyDomainExtension: applyDomainExtensionBeta,
+            engineVersion: "v0.2.2-beta",
+            enableUnit3B: enableUnit3BBeta,
+            enablePointLabelOverlapFix: enablePointLabelOverlapFixBeta,
+            enableAxisLetterOverlapFix: enableAxisLetterOverlapFixBeta,
+            enableLineNameOverlapFix: enableLineNameOverlapFixBeta,
+          }),
+          cache: "no-store",
+        });
+        const confirmData = await res.json().catch(() => null);
+        if (
+          isStaleSmartLabelResponse({
+            requestSeq: reqSeq,
+            latestRequestSeq: smartLabelRequestSeqRef.current,
+            requestRawInput: snapshotCode,
+            currentRawInput: rawInputLatestRef.current,
+          })
+        ) {
+          toast.error("적용 확인 중 에디터 코드가 변경되어 이전 후보 적용을 중단했습니다.");
+          return;
+        }
+        if (
+          !res.ok ||
+          !confirmData?.ok ||
+          !confirmData?.canApply ||
+          !confirmData?.centralConfirmationVerified ||
+          typeof confirmData?.recommendedCode !== "string"
+        ) {
+          toast.error(
+            confirmData?.message ||
+              "중앙 Figure Factory 후보 재검증에 실패하여 원본 코드를 안전하게 유지합니다."
+          );
+          return;
+        }
+        confirmedCandidateId = activeVariant.candidateSelectionPayload.candidateId || null;
+        centralRequestId = confirmData?.centralEngine?.requestId || null;
+        proposalForApply = {
+          ...activeVariant,
+          originalCode: snapshotCode,
+          recommendedCode: confirmData.recommendedCode,
+          status: "recommended",
+          canApply: true,
+          verified: true,
+        };
+      } catch {
+        toast.error("중앙 후보 확인 요청 중 통신 오류가 발생하여 원본 코드를 유지합니다.");
+        return;
+      } finally {
+        if (reqSeq === smartLabelRequestSeqRef.current) {
+          setIsSmartLabelLoading(false);
+        }
+      }
+    }
+
+    const result = applyApprovedProposal(proposalForApply, rawInputLatestRef.current, {
+      multiAbstractAction: multiAbstractActionBeta,
+      lineNameAction: lineNameActionBeta,
+      confirmedCandidateId,
+      centralRequestId,
     });
     if (!result.applied || !result.backup) {
       toast.error(result.error || "추천 결과를 적용할 수 없습니다.");
@@ -861,10 +954,8 @@ export default function Home() {
     handleRawInputChange(result.newRawInput);
     setSmartLabelProposal(null);
     setMultiAbstractActionBeta("hold");
-    setSmartLabelProposal(null);
-    setMultiAbstractActionBeta("hold");
     setLineNameActionBeta("hold");
-    toast.success("✅ 스마트 라벨 추천 위치가 적용되었습니다. (조이스틱으로 미세 조정 가능)");
+    toast.success("✅ 선택한 후보 배치가 중앙 검증을 거쳐 적용되었습니다. (언제든 [원본 복원] 가능)");
   };
 
   const handleRestoreSmartLabel = (confirmedOverwrite = false) => {

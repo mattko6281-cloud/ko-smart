@@ -108,6 +108,29 @@ export function shouldShowSmartLabelBetaUI(params) {
 }
 
 /**
+ * 제안 객체(proposal)에서 모달 최초 진입 시 미리보기로 우선 표시할 기본 선택 액션을 결정한다.
+ * - 검증된 추천 후보(canRecommend === true)가 존재하면 추천 미리보기를 먼저 보여주되,
+ *   사용자가 승인 버튼을 누르기 전까지 에디터 원본 코드는 절대 변경하지 않는다.
+ * - 유효 추천이 없는 안전 보류(Type 3 / D3-3) 도형은 "hold"를 기본 표시한다.
+ *
+ * @param {any} proposal
+ * @returns {{ multiAbstractAction: "hold" | "recommend" | "swap", lineNameAction: "hold" | "recommend" | "swap" }}
+ */
+export function resolveInitialPreviewActions(proposal) {
+  const maOpt = proposal?.multiAbstractOption;
+  const lnOpt = proposal?.lineNameOption;
+  const multiAbstractAction =
+    maOpt?.detected && maOpt?.canRecommend && maOpt?.variants?.recommend
+      ? "recommend"
+      : "hold";
+  const lineNameAction =
+    lnOpt?.detected && lnOpt?.canRecommend && lnOpt?.variants?.recommend
+      ? "recommend"
+      : "hold";
+  return { multiAbstractAction, lineNameAction };
+}
+
+/**
  * 다중 추상 함수(유형 2/3) 제안 객체에서 사용자의 모달 선택("hold" | "recommend" | "swap")에
  * 해당하는 검증 완료 변형(variant)을 오버레이한 활성 제안 객체를 반환한다.
  * - 이 함수는 순수 함수이며 에디터의 TikZ 코드를 직접 변경하지 않는다.
@@ -279,6 +302,11 @@ export function applyApprovedProposal(proposal, currentRawInput, opts = {}) {
     lineNameAction: activeProposal.lineNameOption?.detected
       ? activeProposal.lineNameOption.selectedAction
       : null,
+    confirmedCandidateId:
+      opts?.confirmedCandidateId ||
+      activeProposal?.candidateSelectionPayload?.candidateId ||
+      null,
+    centralRequestId: opts?.centralRequestId || activeProposal?.centralEngine?.requestId || null,
     appliedAt: Date.now(),
   };
   return {

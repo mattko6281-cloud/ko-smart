@@ -17,6 +17,8 @@ export interface SmartLabelBackupSnapshot {
   inputHash: string | null;
   multiAbstractAction?: "hold" | "recommend" | "swap" | null;
   lineNameAction?: "hold" | "recommend" | "swap" | null;
+  confirmedCandidateId?: string | null;
+  centralRequestId?: string | null;
   appliedAt: number;
 }
 
@@ -45,6 +47,11 @@ export function resolveSmartLabelClientAccess(
 
 export function shouldShowSmartLabelBetaUI(params: SmartLabelClientAccessParams): boolean;
 
+export function resolveInitialPreviewActions(proposal: any): {
+  multiAbstractAction: "hold" | "recommend" | "swap";
+  lineNameAction: "hold" | "recommend" | "swap";
+};
+
 export function resolveActiveProposalForLineNameChoice(
   proposal: any,
   selectedLineNameAction?: "hold" | "recommend" | "swap"
@@ -69,7 +76,12 @@ export function evaluateProposalApplicability(
 export function applyApprovedProposal(
   proposal: any,
   currentRawInput: string,
-  opts?: { multiAbstractAction?: "hold" | "recommend" | "swap"; lineNameAction?: "hold" | "recommend" | "swap" }
+  opts?: {
+    multiAbstractAction?: "hold" | "recommend" | "swap";
+    lineNameAction?: "hold" | "recommend" | "swap";
+    confirmedCandidateId?: string | null;
+    centralRequestId?: string | null;
+  }
 ): {
   applied: boolean;
   reasonCode: string;

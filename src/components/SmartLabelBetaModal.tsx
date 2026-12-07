@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import {
   evaluateProposalApplicability,
+  resolveInitialPreviewActions,
   resolveActiveProposalForMultiAbstractChoice,
   normalizeSmartLabelUiMode,
   collectProposalCandidateImageUris,
@@ -117,9 +118,12 @@ export function SmartLabelBetaModal({
 
   const [internalMaAction, setInternalMaAction] =
     React.useState<MultiAbstractActionMode>("hold");
+  const [focusedCorrRowId, setFocusedCorrRowId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setInternalMaAction("hold");
+    const init = resolveInitialPreviewActions(proposal);
+    setInternalMaAction(init.multiAbstractAction);
+    setFocusedCorrRowId(null);
   }, [
     proposal?.inputHash,
     proposal?.applyAxisRequested,
@@ -137,7 +141,8 @@ export function SmartLabelBetaModal({
     React.useState<LineNameActionMode>("hold");
 
   React.useEffect(() => {
-    setInternalLnAction("hold");
+    const init = resolveInitialPreviewActions(proposal);
+    setInternalLnAction(init.lineNameAction);
   }, [
     proposal?.inputHash,
     proposal?.applyAxisRequested,
@@ -327,19 +332,50 @@ export function SmartLabelBetaModal({
         decisionCode?: string;
         cacheHit?: boolean;
         geometryEngineVersion?: string | null;
+        figureDomain?: string | null;
+        selectionCapabilities?: {
+          canAutoApply?: boolean;
+          canPreviewCandidates?: boolean;
+          canConfirmAndApply?: boolean;
+        } | null;
         appliedFixesCount?: number;
         leaderCount?: number;
         reviewReasons?: Array<{ stage: string; code: string; message: string }>;
       }
     | undefined;
 
+  const lnDetected = Boolean(
+    (lnOpt as any)?.detected ||
+      lnOpt?.d3SubType === "D3-2" ||
+      lnOpt?.d3SubType === "D3-3" ||
+      lnOpt?.requiresUserApproval
+  );
+  const lnIsD33 = Boolean(
+    (lnOpt as any)?.safetyTier === "D3-3" || lnOpt?.d3SubType === "D3-3"
+  );
+  const isFunctionOrLineDomain = Boolean(
+    maOpt?.detected ||
+      lnDetected ||
+      centralMeta?.figureDomain === "coordinate_function" ||
+      centralMeta?.reviewReasons?.some((r) => String(r.stage || "").startsWith("smart-label"))
+  );
+  const isSolidsReview = Boolean(
+    centralMeta?.reviewReasons?.some(
+      (r) => String(r.code || "").startsWith("SOLIDS_") || String(r.stage || "").startsWith("solids")
+    )
+  );
+  const requiresCorrespondenceConfirm = Boolean(
+    (maOpt?.detected && maOpt.requiresUserApproval) ||
+      (lnDetected && lnOpt?.requiresUserApproval)
+  );
+
   const statusTone =
     activeProposal.status === "recommended"
-      ? hasUnresolvedIssues
+      ? hasUnresolvedIssues || requiresCorrespondenceConfirm
         ? "border-amber-300 bg-amber-50 text-amber-950"
         : "border-emerald-300 bg-emerald-50 text-emerald-900"
       : activeProposal.status === "unchanged"
-      ? hasUnresolvedIssues
+      ? hasUnresolvedIssues || (centralMeta?.reviewReasons?.length ?? 0) > 0
         ? "border-amber-300 bg-amber-50 text-amber-950"
         : "border-blue-300 bg-blue-50 text-blue-900"
       : activeProposal.status === "unsupported"
@@ -348,16 +384,30 @@ export function SmartLabelBetaModal({
 
   const statusLabel =
     activeProposal.status === "recommended"
-      ? hasUnresolvedIssues
+      ? requiresCorrespondenceConfirm
+        ? effectiveMaAction === "swap" || effectiveLnAction === "swap"
+          ? "대안 1:1 대응 후보 미리보기 (가리키는 그래프 확인 후 적용 가능 · 적용 전까지 원본 유지)"
+          : effectiveMaAction === "hold" && effectiveLnAction === "hold"
+          ? "함수·직선 이름 고정 + 독립 축·눈금 정리 미리보기 (적용 전까지 원본 유지)"
+          : "추천 1:1 대응 후보 미리보기 (가리키는 그래프 확인 후 적용 가능 · 적용 전까지 원본 유지)"
+        : hasUnresolvedIssues
         ? "추천 완료 (2차 검증 통과 · 일부 기존 미해결 충돌 존재)"
         : centralMeta?.used
         ? "중앙 기하·라벨 정제 및 의미·무충돌 검증 완료"
         : "추천 완료 (2차 검증 통과)"
       : activeProposal.status === "unchanged"
-      ? maOpt?.detected && maOpt.classificationCode === "type2-user-confirm-required"
-        ? "원본 위치 유지 (유형 2: 다중 추상 함수 기본 Hold — 아래에서 대응 선택 가능)"
+      ? maOpt?.detected && maOpt.classificationCode === "type3-hold-only"
+        ? "원본 안전 보존 — 함수 곡선 간 간격이 좁거나 근거가 부족하여 함수 이름 위치를 유지합니다"
+        : lnDetected && lnIsD33
+        ? "원본 안전 보존 — 직선 간 구분이 모호하여 직선 이름 위치를 유지합니다"
+        : maOpt?.detected || lnDetected
+        ? "원본 위치 유지 중 — 아래 후보 카드를 눌러 추천 배치를 비교할 수 있습니다"
+        : isSolidsReview
+        ? "원본 안전 보존 — 입체 지시선 귀속 또는 여백 조건 확인 필요 (자동 적용 보류)"
+        : isFunctionOrLineDomain && (centralMeta?.reviewReasons?.length ?? 0) > 0
+        ? "원본 안전 보존 — 함수·좌표축 라벨 안전 조건 확인 필요 (자동 적용 보류)"
         : (centralMeta?.reviewReasons?.length ?? 0) > 0
-        ? "원본 안전 보존 — 각도·동일각 기호 귀속 또는 안전 조건 확인 필요 (자동 적용 보류)"
+        ? "원본 안전 보존 — 평면 기하 각도·기호 귀속 또는 안전 조건 확인 필요 (자동 적용 보류)"
         : hasUnresolvedIssues
         ? "원본 위치 유지 (미해결 충돌 감지)"
         : "원본 위치 유지"
@@ -824,16 +874,22 @@ export function SmartLabelBetaModal({
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] leading-relaxed">{activeProposal.message}</div>
-                {centralMeta.reviewReasons && centralMeta.reviewReasons.length > 0 && (
-                  <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
-                    {centralMeta.reviewReasons.map((r, idx) => (
-                      <li key={`${r.code}-${idx}`}>
-                        [{r.code}] {r.message}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <div className="text-[11px] leading-relaxed">
+                  {showSimpleCorrespondenceSection
+                    ? maOpt?.canRecommend || lnOpt?.canRecommend
+                      ? "추천 1:1 대응 배치를 우선 미리보기에 표시했습니다. 아래에서 각 이름이 가리키는 그래프와 놓일 위치를 비교·선택한 뒤 적용해 주세요 (적용 전까지 에디터 코드는 변경되지 않습니다)."
+                      : "그래프 간격이 매우 좁거나 안전한 대안 후보가 없어 함수·직선 이름 위치를 원본 그대로 보호합니다."
+                    : activeProposal.message}
+                </div>
+                {!showSimpleCorrespondenceSection &&
+                  centralMeta.reviewReasons &&
+                  centralMeta.reviewReasons.length > 0 && (
+                    <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
+                      {centralMeta.reviewReasons.map((r, idx) => (
+                        <li key={`${r.code}-${idx}`}>{r.message}</li>
+                      ))}
+                    </ul>
+                  )}
               </div>
             )}
 
@@ -1187,13 +1243,13 @@ export function SmartLabelBetaModal({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-bold text-slate-900">
-                    🔀 확인이 필요한 라벨 배치 선택 (기본값: 원본 배치 유지)
+                    🔀 그래프 이름 대응 확인 및 후보 선택 (적용 전까지 에디터 원본 유지)
                   </div>
                   <span
                     className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900"
                     data-testid="correspondence-candidate-disclaimer"
                   >
-                    후보 배치는 기하·근접성 기반 추정 후보이며, 최종 판단은 그림을 보고 선택합니다.
+                    어느 그래프를 가리키는지 그림과 대응 설명으로 확인한 뒤 적용하세요.
                   </span>
                 </div>
 
@@ -1205,10 +1261,10 @@ export function SmartLabelBetaModal({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-xs font-bold text-slate-900">
-                        📐 함수 이름 배치 선택 ({(maOpt.correspondenceRows || []).map((r) => r.label).join(", ") || "다중 추상 함수"})
+                        📐 함수 이름 배치 후보 ({(maOpt.correspondenceRows || []).map((r) => r.label).join(", ") || "다중 추상 함수"})
                       </span>
                       <span className="text-[11px] text-slate-500">
-                        카드를 눌러 위 미리보기에서 배치를 바로 비교하세요
+                        카드를 누르면 위 미리보기만 전환되며 에디터 코드는 바뀌지 않습니다
                       </span>
                     </div>
 
@@ -1217,7 +1273,7 @@ export function SmartLabelBetaModal({
                         className="rounded border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-900"
                         data-testid="multi-abstract-type3-lock-banner"
                       >
-                        🔒 곡선 간 거리가 너무 가까워 자동 배치가 잠겼습니다. 원본 배치를 유지합니다.
+                        🔒 곡선 간 간격이 매우 좁거나 근거가 부족하여 함수 이름 자동 이동을 잠그고 원본 위치를 유지합니다.
                       </div>
                     )}
 
@@ -1225,31 +1281,59 @@ export function SmartLabelBetaModal({
                       {(
                         [
                           {
-                            mode: "hold" as const,
-                            testId: "btn-multi-abstract-hold",
-                            title: "원본 배치",
-                            badge: "기본 선택",
-                            desc: "원래 있던 함수 이름 위치를 그대로 유지합니다.",
-                            enabled: true,
-                            thumbUri: maOpt.variants?.hold?.preview?.recommendedSvgDataUri,
-                          },
-                          {
                             mode: "recommend" as const,
                             testId: "btn-multi-abstract-recommend",
                             title: "추천 배치",
-                            badge: "후보 1",
-                            desc: "가까운 곡선에 맞춘 첫 번째 후보 배치입니다.",
+                            badge: maOpt.canRecommend ? "추천 미리보기" : "추천 없음",
+                            desc: maOpt.canRecommend
+                              ? (maOpt.correspondenceRows || [])
+                                  .map(
+                                    (r: any) =>
+                                      `${r.label} ↔ ${
+                                        r.recommend?.targetShortKo ||
+                                        r.recommend?.curveShape ||
+                                        "추천 그래프"
+                                      }`
+                                  )
+                                  .join(" · ") || "가까운 곡선에 1:1로 맞춘 추천 후보입니다."
+                              : (maOpt as any).unavailableRecommendReasonKo ||
+                                "안전 검증을 통과한 추천 대응 후보가 없습니다.",
                             enabled: Boolean(maOpt.canRecommend),
                             thumbUri: maOpt.variants?.recommend?.preview?.recommendedSvgDataUri,
                           },
                           {
                             mode: "swap" as const,
                             testId: "btn-multi-abstract-swap",
-                            title: "반대 배치",
-                            badge: "후보 2",
-                            desc: "두 함수 이름의 대응 곡선을 서로 바꾼 후보 배치입니다.",
+                            title: "대안 배치 (대응 교환)",
+                            badge: maOpt.canSwap ? "대안 후보" : "대안 없음",
+                            desc: maOpt.canSwap
+                              ? (maOpt.correspondenceRows || [])
+                                  .map(
+                                    (r: any) =>
+                                      `${r.label} ↔ ${
+                                        r.swap?.targetShortKo ||
+                                        r.swap?.curveShape ||
+                                        "교환 그래프"
+                                      }`
+                                  )
+                                  .join(" · ") || "두 함수 이름의 대응 그래프를 1:1 교환한 후보입니다."
+                              : (maOpt as any).unavailableSwapReasonKo ||
+                                "유효한 대안 배치가 없습니다 (교환 시 겹침 또는 안전 기준 미충족).",
                             enabled: Boolean(maOpt.canSwap),
                             thumbUri: maOpt.variants?.swap?.preview?.recommendedSvgDataUri,
+                          },
+                          {
+                            mode: "hold" as const,
+                            testId: "btn-multi-abstract-hold",
+                            title: maOpt.variants?.hold?.canApply
+                              ? "함수 이름 고정 (축·눈금만 정리)"
+                              : "함수 이름 원본 유지",
+                            badge: maOpt.variants?.hold?.canApply ? "부분 정리 가능" : "원본 위치",
+                            desc: maOpt.variants?.hold?.canApply
+                              ? "함수 이름은 원래 자리에 두고, 독립적인 축 문자·축 길이만 정돈합니다."
+                              : "함수 이름과 나머지 요소를 이동하지 않습니다 ([그대로 두기]와 동일).",
+                            enabled: true,
+                            thumbUri: maOpt.variants?.hold?.preview?.recommendedSvgDataUri,
                           },
                         ] as const
                       ).map((card) => {
@@ -1274,7 +1358,9 @@ export function SmartLabelBetaModal({
                                 <span className="text-xs font-bold">{card.title}</span>
                                 <span
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                    isSelected
+                                    !card.enabled
+                                      ? "bg-slate-200 text-slate-500"
+                                      : isSelected
                                       ? "bg-indigo-600 text-white"
                                       : "bg-slate-100 text-slate-600"
                                   }`}
@@ -1282,7 +1368,7 @@ export function SmartLabelBetaModal({
                                   {card.badge}
                                 </span>
                               </div>
-                              {card.thumbUri && (
+                              {card.thumbUri && card.enabled && (
                                 <div className="flex h-24 items-center justify-center overflow-hidden rounded border border-slate-200 bg-white p-1">
                                   <img
                                     src={card.thumbUri}
@@ -1297,6 +1383,76 @@ export function SmartLabelBetaModal({
                         );
                       })}
                     </div>
+
+                    {/* 라벨별 의미 대응(어느 그래프를 뜻하는가) vs 배치 위치(어디에 글자를 놓는가) 분리 표시 */}
+                    {maOpt.correspondenceRows && maOpt.correspondenceRows.length > 0 && (
+                      <div
+                        className="rounded-lg border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5"
+                        data-testid="simple-ma-correspondence-details"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-slate-700">
+                          <span>🔍 선택한 후보의 라벨별 연결 그래프 및 글자 배치 위치 (항목을 누르면 강조 표시)</span>
+                          <span className="text-[10px] font-normal text-slate-500">
+                            적용 후에도 조이스틱으로 글자 위치만 미세 조정할 수 있습니다
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {maOpt.correspondenceRows.map((row: any) => {
+                            const rowKey = String(row.nodeId || row.label);
+                            const isFocused = focusedCorrRowId === rowKey;
+                            const activeSide =
+                              effectiveMaAction === "recommend"
+                                ? row.recommend
+                                : effectiveMaAction === "swap"
+                                ? row.swap
+                                : null;
+                            const targetDesc = activeSide
+                              ? activeSide.targetDisplayKo ||
+                                `${activeSide.curveShape || "함수 그래프"}${
+                                  activeSide.readableExpr
+                                    ? ` (y = ${activeSide.readableExpr})`
+                                    : activeSide.plotExpr
+                                    ? ` (${activeSide.plotExpr})`
+                                    : ""
+                                }`
+                              : "함수 이름 이동 안 함 (원래 위치 고정)";
+                            const placeDesc = activeSide
+                              ? activeSide.placementDisplayKo ||
+                                `대응 그래프 주변 여백 (${activeSide.shift?.[0] ?? 0}pt, ${
+                                  activeSide.shift?.[1] ?? 0
+                                }pt)`
+                              : "기존 좌표 그대로 유지";
+
+                            return (
+                              <button
+                                key={`simple-ma-detail-${rowKey}`}
+                                type="button"
+                                onClick={() =>
+                                  setFocusedCorrRowId((prev) => (prev === rowKey ? null : rowKey))
+                                }
+                                data-testid="simple-ma-correspondence-item"
+                                className={`rounded-lg border px-2.5 py-2 text-left text-[11px] transition ${
+                                  isFocused
+                                    ? "border-indigo-600 bg-indigo-50 ring-2 ring-indigo-500/25"
+                                    : "border-slate-200 bg-white hover:border-indigo-300"
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-900">
+                                  <code className="rounded bg-slate-900 px-1.5 py-0.5 text-[11px] font-mono text-white">
+                                    {row.label}
+                                  </code>
+                                  <span className="text-indigo-700">↔</span>
+                                  <span>{targetDesc}</span>
+                                </div>
+                                <div className="mt-1 text-[10px] text-slate-600">
+                                  놓는 위치: <span className="font-medium text-slate-800">{placeDesc}</span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1308,7 +1464,7 @@ export function SmartLabelBetaModal({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <span className="text-xs font-bold text-slate-900">
-                        📏 직선 이름(l, m) 배치 선택
+                        📏 직선 이름(l, m) 배치 후보
                       </span>
                       <span className="text-[11px] text-slate-500">
                         함수 이름 선택과 독립적으로 조합할 수 있습니다
@@ -1328,31 +1484,59 @@ export function SmartLabelBetaModal({
                       {(
                         [
                           {
-                            mode: "hold" as const,
-                            testId: "btn-line-name-hold",
-                            title: "원본 배치",
-                            badge: "기본 선택",
-                            desc: "원래 있던 직선 이름(l, m) 위치를 그대로 유지합니다.",
-                            enabled: true,
-                            thumbUri: lnOpt.variants?.hold?.preview?.recommendedSvgDataUri,
-                          },
-                          {
                             mode: "recommend" as const,
                             testId: "btn-line-name-recommend",
                             title: "추천 배치",
-                            badge: "후보 1",
-                            desc: "각 직선의 끝점 옆 열린 공간에 맞춘 첫 번째 후보입니다.",
+                            badge: lnOpt.canRecommend ? "추천 미리보기" : "추천 없음",
+                            desc: lnOpt.canRecommend
+                              ? (lnOpt.correspondenceRows || [])
+                                  .map(
+                                    (r: any) =>
+                                      `${r.label} ↔ ${
+                                        r.recommend?.targetDisplayKo ||
+                                        r.recommend?.targetShortKo ||
+                                        "가까운 직선"
+                                      }`
+                                  )
+                                  .join(" · ") || "각 직선의 끝점 옆 열린 공간에 맞춘 추천 후보입니다."
+                              : (lnOpt as any).unavailableRecommendReasonKo ||
+                                "안전 검증을 통과한 직선 추천 후보가 없습니다.",
                             enabled: Boolean(lnOpt.canRecommend),
                             thumbUri: lnOpt.variants?.recommend?.preview?.recommendedSvgDataUri,
                           },
                           {
                             mode: "swap" as const,
                             testId: "btn-line-name-swap",
-                            title: "반대 배치",
-                            badge: "후보 2",
-                            desc: "l과 m의 대응 직선을 서로 바꾼 두 번째 후보입니다.",
+                            title: "대안 배치 (대응 교환)",
+                            badge: lnOpt.canSwap ? "대안 후보" : "대안 없음",
+                            desc: lnOpt.canSwap
+                              ? (lnOpt.correspondenceRows || [])
+                                  .map(
+                                    (r: any) =>
+                                      `${r.label} ↔ ${
+                                        r.swap?.targetDisplayKo ||
+                                        r.swap?.targetShortKo ||
+                                        "교환 직선"
+                                      }`
+                                  )
+                                  .join(" · ") || "l과 m의 대응 직선을 서로 바꾼 대안 후보입니다."
+                              : (lnOpt as any).unavailableSwapReasonKo ||
+                                "유효한 대안 배치가 없습니다.",
                             enabled: Boolean(lnOpt.canSwap),
                             thumbUri: lnOpt.variants?.swap?.preview?.recommendedSvgDataUri,
+                          },
+                          {
+                            mode: "hold" as const,
+                            testId: "btn-line-name-hold",
+                            title: lnOpt.variants?.hold?.canApply
+                              ? "직선 이름 고정 (나머지만 정리)"
+                              : "직선 이름 원본 유지",
+                            badge: lnOpt.variants?.hold?.canApply ? "부분 정리 가능" : "원본 위치",
+                            desc: lnOpt.variants?.hold?.canApply
+                              ? "직선 이름(l, m)은 원래 위치에 두고, 독립적인 축·점 이름만 정리합니다."
+                              : "원래 있던 직선 이름(l, m) 위치를 그대로 유지합니다.",
+                            enabled: true,
+                            thumbUri: lnOpt.variants?.hold?.preview?.recommendedSvgDataUri,
                           },
                         ] as const
                       ).map((card) => {
@@ -1377,7 +1561,9 @@ export function SmartLabelBetaModal({
                                 <span className="text-xs font-bold">{card.title}</span>
                                 <span
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                    isSelected
+                                    !card.enabled
+                                      ? "bg-slate-200 text-slate-500"
+                                      : isSelected
                                       ? "bg-sky-600 text-white"
                                       : "bg-slate-100 text-slate-600"
                                   }`}
@@ -1385,7 +1571,7 @@ export function SmartLabelBetaModal({
                                   {card.badge}
                                 </span>
                               </div>
-                              {card.thumbUri && (
+                              {card.thumbUri && card.enabled && (
                                 <div className="flex h-24 items-center justify-center overflow-hidden rounded border border-slate-200 bg-white p-1">
                                   <img
                                     src={card.thumbUri}
@@ -2379,38 +2565,39 @@ export function SmartLabelBetaModal({
                               <>
                                 <span className="font-bold text-indigo-700">➔</span>
                                 <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-semibold text-indigo-900">
-                                  곡선 #{activeCell.strokeIndex} ({activeCell.curveShape || "plot 곡선"})
+                                  {(activeCell as any).targetDisplayKo ||
+                                    activeCell.curveShape ||
+                                    "대응 그래프"}
                                 </span>
-                                {activeCell.plotExpr && (
-                                  <code className="rounded bg-white px-1.5 py-0.5 text-[10px] font-mono border border-slate-200 text-slate-700">
-                                    plot: {activeCell.plotExpr}
-                                  </code>
-                                )}
-                                {activeCell.domain && (
-                                  <span className="font-mono text-[10px] text-slate-500">
-                                    domain=[{activeCell.domain[0]}, {activeCell.domain[1]}] (불변)
-                                  </span>
-                                )}
                                 <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                  선택 shift=[{activeCell.shift[0]}, {activeCell.shift[1]}]pt
+                                  {(activeCell as any).placementDisplayKo ||
+                                    `이동 [${activeCell.shift[0]}, ${activeCell.shift[1]}]pt`}
                                 </span>
                               </>
                             ) : (
                               <span className="rounded bg-slate-700 px-2 py-0.5 text-[10px] font-semibold text-white">
-                                현재 선택: ③ 원본 유지 (Hold · shift=[{row.origShift[0]}, {row.origShift[1]}]pt)
+                                현재 선택: ③ 함수 이름 고정 (Hold · shift=[{row.origShift[0]}, {row.origShift[1]}]pt)
                               </span>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600 font-mono">
-                            <span>
-                              ①추천: #{row.recommend.strokeIndex} [{row.recommend.shift[0]},{" "}
-                              {row.recommend.shift[1]}]pt
-                            </span>
-                            <span>·</span>
-                            <span>
-                              ②Swap: #{row.swap.strokeIndex} [{row.swap.shift[0]},{" "}
-                              {row.swap.shift[1]}]pt
-                            </span>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
+                            {row.recommend && (
+                              <span>
+                                ①추천:{" "}
+                                {(row.recommend as any).targetShortKo ||
+                                  row.recommend.curveShape ||
+                                  "추천 그래프"}
+                              </span>
+                            )}
+                            {row.recommend && row.swap && <span>·</span>}
+                            {row.swap && (
+                              <span>
+                                ②교환:{" "}
+                                {(row.swap as any).targetShortKo ||
+                                  row.swap.curveShape ||
+                                  "교환 그래프"}
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
@@ -2915,18 +3102,22 @@ export function SmartLabelBetaModal({
                   : "cursor-not-allowed bg-slate-300 text-slate-500"
               }`}
             >
-              {activeUiMode === "C"
+              {isRecomputing
+                ? "중앙 검증 및 반영 중..."
+                : activeUiMode === "C"
                 ? maOpt?.detected
                   ? effectiveMaAction === "recommend"
-                    ? "✅ ① 추천 매칭(Recommend) 위치 승인 및 적용"
+                    ? "✅ ① 추천 대응 중앙 확인 및 적용"
                     : effectiveMaAction === "swap"
-                    ? "✅ ② 대응 교환(Swap) 위치 승인 및 적용"
+                    ? "✅ ② 대안(대응 교환) 중앙 확인 및 적용"
                     : applicability.allowed
-                    ? "✅ 추상 함수 원본 유지(Hold) + 일반 정렬 승인 및 적용"
-                    : "🔒 원본 유지(Hold) 기본 선택됨 (적용할 변경 없음)"
+                    ? "✅ 함수 이름 고정 + 독립 축·눈금 정리 적용"
+                    : "🔒 원본 위치 유지 중 (적용할 변경 없음)"
                   : "✅ 추천 위치 승인 및 적용"
                 : applicability.allowed
-                ? "✨ 선택한 결과 적용"
+                ? (activeProposal as any)?.requiresCentralConfirmOnApply
+                  ? "✨ 선택한 후보 확인 및 적용"
+                  : "✨ 선택한 결과 적용"
                 : "적용할 변경 없음 (원본 유지)"}
             </button>
           </div>
