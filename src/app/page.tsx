@@ -49,6 +49,12 @@ import {
   type SmartLabelBackupSnapshot,
   type SmartLabelUiMode,
 } from "@/lib/smart-label-beta/client-workflow";
+import {
+  sha256HexSync,
+  evaluateRenderCompletionAdoption,
+  evaluateEditorPreviewSyncState,
+  buildAtomicExportSnapshot,
+} from "@/lib/smart-label-beta/preview-sync-controller";
 import type {
   MultiAbstractActionMode,
   LineNameActionMode,
@@ -214,7 +220,38 @@ const LS_KEY = "kosmart_saved_code";
 
 export default function Home() {
   const [rawInput,       setRawInput]       = useState("");
-  const [debouncedInput, setDebouncedInput] = useState("");
+  const [debouncedState, setDebouncedState] = useState<{ code: string; revision: number }>({
+    code: "",
+    revision: 0,
+  });
+  const debouncedInput = debouncedState.code;
+  const editorRevisionRef = useRef<number>(0);
+  const [editorRevision, setEditorRevision] = useState<number>(0);
+  const requestedRenderRef = useRef<{
+    revision: number;
+    inputSha256: string;
+    processedSha256: string;
+    svgUrl: string;
+  }>({ revision: 0, inputSha256: "", processedSha256: "", svgUrl: "" });
+  const [requestedRenderState, setRequestedRenderState] = useState<{
+    revision: number;
+    inputSha256: string;
+    processedSha256: string;
+    svgUrl: string;
+  }>({ revision: 0, inputSha256: "", processedSha256: "", svgUrl: "" });
+  const [adoptedPreviewState, setAdoptedPreviewState] = useState<{
+    revision: number;
+    inputSha256: string;
+    processedSha256: string;
+    svgUrl: string;
+  }>({ revision: 0, inputSha256: "", processedSha256: "", svgUrl: "" });
+  const exportRequestSeqRef = useRef<number>(0);
+  const [lastExportAudit, setLastExportAudit] = useState<{
+    editorRevision: number;
+    snapshotSha256: string;
+    processedSha256: string;
+    tikzSaved: boolean;
+  } | null>(null);
   const [svgUrl,         setSvgUrl]         = useState("");  // Kroki SVG GET URL
   const [renderEngine,   setRenderEngine]   = useState("private");
   const [showBanner,     setShowBanner]     = useState(true);
@@ -396,25 +433,41 @@ export default function Home() {
   };
 
   const imgRef = useRef<HTMLImageElement>(null);
+  const rawInputLatestRef = useRef(rawInput);
+
+  // ── 코드 변경 시 단조 리비전 갱신 + LocalStorage 즉시 Auto-Save ───────────
+  const handleRawInputChange = useCallback(
+    (value: string, options?: { immediatePreview?: boolean }) => {
+      rawInputLatestRef.current = value;
+      const nextRev = ++editorRevisionRef.current;
+      setEditorRevision(nextRev);
+      setRawInput(value);
+      try {
+        if (value) {
+          localStorage.setItem(LS_KEY, value);
+        } else {
+          localStorage.removeItem(LS_KEY);
+        }
+      } catch {
+        // storage quota 무시
+      }
+      if (options?.immediatePreview) {
+        setDebouncedState({ code: value, revision: nextRev });
+      }
+    },
+    []
+  );
 
   // ── 마운트 시 LocalStorage에서 저장된 코드 복원 ──────────
   useEffect(() => {
     const saved = localStorage.getItem(LS_KEY);
     if (saved && saved.trim()) {
-      setRawInput(saved);
-      setDebouncedInput(saved);
+      handleRawInputChange(saved, { immediatePreview: true });
     } else {
       // 저장된 코드가 없으면 기본 축 코드 렌더링
-      setRawInput(KICE_TEMPLATE);
-      setDebouncedInput(KICE_TEMPLATE);
+      handleRawInputChange(KICE_TEMPLATE, { immediatePreview: true });
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // ── 코드 변경 시 LocalStorage에 즉시 Auto-Save ───────────
-  const handleRawInputChange = useCallback((value: string) => {
-    setRawInput(value);
-    localStorage.setItem(LS_KEY, value);
   }, []);
 
   // ── 스마트 라벨 자동 정렬 (Beta) — 개발자 및 지정된 파일럿 팀원 서버 세션 권한 상태 ──
@@ -439,7 +492,6 @@ export default function Home() {
   const [isRestoreConfirmOpen, setIsRestoreConfirmOpen] = useState(false);
   const [uiModeBeta, setUiModeBeta] = useState<SmartLabelUiMode>("A");
   const smartLabelRequestSeqRef = useRef(0);
-  const rawInputLatestRef = useRef(rawInput);
 
   useEffect(() => {
     rawInputLatestRef.current = rawInput;
@@ -951,7 +1003,7 @@ export default function Home() {
     } catch {
       // storage quota 무시
     }
-    handleRawInputChange(result.newRawInput);
+    handleRawInputChange(result.newRawInput, { immediatePreview: true });
     setSmartLabelProposal(null);
     setMultiAbstractActionBeta("hold");
     setLineNameActionBeta("hold");
@@ -968,7 +1020,7 @@ export default function Home() {
       toast.error(result.message);
       return;
     }
-    handleRawInputChange(result.newRawInput);
+    handleRawInputChange(result.newRawInput, { immediatePreview: true });
     setIsRestoreConfirmOpen(false);
     setSmartLabelBackup(null);
     try {
@@ -982,17 +1034,24 @@ export default function Home() {
 
   // ── 초기화: 에디터를 빈 상태로 비움 (평가원 기본 축 로드는 별도 버튼) ──────────
   const handleResetCode = () => {
-    localStorage.removeItem(LS_KEY);
-    setRawInput("");
-    setDebouncedInput("");
+    handleRawInputChange("", { immediatePreview: true });
     toast.success("✅ 에디터가 초기화되었습니다.");
   };
 
-  // ── Debounce 800 ms ───────────────────────────────────────
+  // ── Debounce 800 ms (수동 타이핑 시에만 대기, 확정 액션은 immediatePreview로 0ms 반영) ──
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedInput(rawInput), 800);
+    if (debouncedState.revision >= editorRevision && debouncedState.code === rawInput) {
+      return;
+    }
+    const scheduledCode = rawInput;
+    const scheduledRev = editorRevision;
+    const t = setTimeout(() => {
+      if (editorRevisionRef.current === scheduledRev) {
+        setDebouncedState({ code: scheduledCode, revision: scheduledRev });
+      }
+    }, 800);
     return () => clearTimeout(t);
-  }, [rawInput]);
+  }, [rawInput, editorRevision, debouncedState.revision, debouncedState.code]);
 
   // 렌더링 전처리 (Auto-Wrapping) 로직
 const getProcessedInput = (code: string) => {
@@ -1041,42 +1100,144 @@ const getProcessedInput = (code: string) => {
   return finalCode;
 };
 
-  // ── SVG URL 설정 (빠르고 안전한 보디없는 방식) ────────────────────
+  // ── SVG URL 설정 (단조 리비전 바인딩 + 지연 응답 가드) ────────────────────
   //  CORS 문제 없음: <img> 태그가 브라우저 수준에서 로드
   useEffect(() => {
-    if (!debouncedInput.trim()) {
+    const activeCode = debouncedState.code;
+    const activeRev = debouncedState.revision;
+    if (!activeCode.trim()) {
+      const emptyReq = { revision: activeRev, inputSha256: "", processedSha256: "", svgUrl: "" };
+      requestedRenderRef.current = emptyReq;
+      setRequestedRenderState(emptyReq);
+      setAdoptedPreviewState(emptyReq);
       setSvgUrl(""); setRenderError(""); setIsRendering(false);
       setImgRenderedH(0); return;
     }
     try {
+      const inputSha256 = sha256HexSync(activeCode);
+      const processedCode = getProcessedInput(activeCode);
+      const processedSha256 = sha256HexSync(processedCode);
+      const nextSvgUrl = krokiUrl(processedCode, "svg", renderEngine);
+      const nextReq = {
+        revision: activeRev,
+        inputSha256,
+        processedSha256,
+        svgUrl: nextSvgUrl,
+      };
+      requestedRenderRef.current = nextReq;
+      setRequestedRenderState(nextReq);
       setIsRendering(true);
       setRenderError("");
       setImgRenderedH(0);
-      setSvgUrl(krokiUrl(getProcessedInput(debouncedInput), "svg", renderEngine));
+      setSvgUrl(nextSvgUrl);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       console.error("[Kroki encode error]", err);
       setRenderError("인코딩 오류: " + msg);
       setIsRendering(false);
     }
-  }, [debouncedInput, renderEngine]);
+  }, [debouncedState, renderEngine]);
 
-  // ── 이미지 로드 완료 핸들러 ─────────────────────────────────
-  const handleImgLoad = useCallback(() => {
-    if (imgRef.current) {
-      setImgRenderedH(imgRef.current.offsetHeight || imgRef.current.height);
+  // ── 이미지 로드 완료/실패 핸들러 (최신 요청 리비전만 채택) ─────────────────
+  const handleImgLoadForRevision = useCallback(
+    (
+      completedRevision: number,
+      completedInputSha256: string,
+      completedProcessedSha256: string,
+      completedSvgUrl: string
+    ) => {
+      const latestReq = requestedRenderRef.current;
+      const decision = evaluateRenderCompletionAdoption({
+        completedRevision,
+        completedInputSha256,
+        latestRequestedRevision: latestReq.revision,
+        latestRequestedInputSha256: latestReq.inputSha256,
+      });
+      if (!decision.adopt) {
+        return;
+      }
+      if (imgRef.current) {
+        setImgRenderedH(imgRef.current.offsetHeight || imgRef.current.height);
+      }
+      setAdoptedPreviewState({
+        revision: completedRevision,
+        inputSha256: completedInputSha256,
+        processedSha256: completedProcessedSha256,
+        svgUrl: completedSvgUrl,
+      });
+      setIsRendering(false);
+      setRenderError("");
+    },
+    []
+  );
+
+  const handleImgErrorForRevision = useCallback(
+    (completedRevision: number, completedInputSha256: string) => {
+      const latestReq = requestedRenderRef.current;
+      const decision = evaluateRenderCompletionAdoption({
+        completedRevision,
+        completedInputSha256,
+        latestRequestedRevision: latestReq.revision,
+        latestRequestedInputSha256: latestReq.inputSha256,
+      });
+      if (!decision.adopt) {
+        return;
+      }
+      setRenderError("렌더링 실패: TikZ 문법 오류 또는 네트워크 문제");
+      setIsRendering(false);
+    },
+    []
+  );
+
+  // 브라우저 메모리 캐시에서 동기 완료된 이미지에 대한 안전 채택 보정 (A -> B -> A 즉시 복귀 포함)
+  useEffect(() => {
+    if (!svgUrl || !requestedRenderState.revision) return;
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      handleImgLoadForRevision(
+        requestedRenderState.revision,
+        requestedRenderState.inputSha256,
+        requestedRenderState.processedSha256,
+        requestedRenderState.svgUrl
+      );
     }
-    setIsRendering(false);
-    setRenderError("");
-  }, []);
+  }, [svgUrl, requestedRenderState, handleImgLoadForRevision]);
 
-  // ── PNG 다운로드 (Kroki GET → Blob, Tainted Canvas 없음) ──
+  const previewSyncState = useMemo(
+    () =>
+      evaluateEditorPreviewSyncState({
+        rawInput,
+        editorRevision,
+        requestedRenderRevision: requestedRenderState.revision,
+        adoptedPreviewRevision: adoptedPreviewState.revision,
+        adoptedInputSha256: adoptedPreviewState.inputSha256,
+        isRendering,
+        renderError,
+      }),
+    [
+      rawInput,
+      editorRevision,
+      requestedRenderState.revision,
+      adoptedPreviewState.revision,
+      adoptedPreviewState.inputSha256,
+      isRendering,
+      renderError,
+    ]
+  );
+
+  // ── PNG 다운로드 (원자적 현재 에디터 스냅샷 기준 Kroki GET → Blob) ──
   const handleDownloadPng = async () => {
-    if (!debouncedInput.trim()) { toast.error("다운로드할 코드가 없습니다."); return; }
+    const exportSnapshot = buildAtomicExportSnapshot({
+      currentRawInput: rawInputLatestRef.current,
+      editorRevision: editorRevisionRef.current,
+      renderEngine,
+      getProcessedInput,
+      buildKrokiUrl: krokiUrl,
+    });
+    if (!exportSnapshot.ok) { toast.error("다운로드할 코드가 없습니다."); return; }
     setIsDownloading(true);
-    const url = krokiUrl(getProcessedInput(debouncedInput), "png", renderEngine);
     try {
-      const res = await fetch(url);
+      const res = await fetch(exportSnapshot.exportPngUrl);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       const objUrl = URL.createObjectURL(blob);
@@ -1085,6 +1246,12 @@ const getProcessedInput = (code: string) => {
       document.body.appendChild(a); a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(objUrl);
+      setLastExportAudit({
+        editorRevision: exportSnapshot.editorRevision,
+        snapshotSha256: exportSnapshot.snapshotSha256,
+        processedSha256: exportSnapshot.processedSha256,
+        tikzSaved: false,
+      });
       toast.success("PNG 저장 완료!");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1093,22 +1260,35 @@ const getProcessedInput = (code: string) => {
     } finally { setIsDownloading(false); }
   };
 
-  // ── 초고화질 PNG: svgUrl + crossOrigin=anonymous → Canvas 1500px ───
+  // ── 초고화질 PNG: 원자적 에디터 스냅샷 SVG + crossOrigin=anonymous → Canvas 4x ───
   const [isHighResDownloading, setIsHighResDownloading] = useState(false);
   const [saveTikzCode, setSaveTikzCode] = useState(true);
 
   const handleDownloadHighRes = () => {
     const startTime = performance.now();
-    if (!svgUrl) {
-      toast.error("렌더링된 SVG가 없습니다. 코드를 먼저 렌더링하세요.");
+    const exportSnapshot = buildAtomicExportSnapshot({
+      currentRawInput: rawInputLatestRef.current,
+      editorRevision: editorRevisionRef.current,
+      renderEngine,
+      getProcessedInput,
+      buildKrokiUrl: krokiUrl,
+    });
+    if (!exportSnapshot.ok || !exportSnapshot.exportSvgUrl) {
+      toast.error("내보낼 TikZ 코드가 없습니다. 코드를 먼저 입력해 주세요.");
       return;
     }
+    const exportSeq = ++exportRequestSeqRef.current;
+    const shouldSaveTikz = saveTikzCode;
     setIsHighResDownloading(true);
-    const toastId = toast.loading("⏳ 초고화질 렌더링 중...");
+    const toastId = toast.loading("⏳ 최신 에디터 코드 기준 초고화질 렌더링 중...");
 
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
+      if (exportSeq !== exportRequestSeqRef.current) {
+        toast.dismiss(toastId);
+        return;
+      }
       try {
         // ── 고정 배율(×4.0) 렌더링 — SVG 원본 크기에 일정 배수를 곱해 해상도 결정 ──
         //  이렇게 하면 넓은 그래프는 크게, 좌은 그래프는 작게 저장되더라도
@@ -1228,9 +1408,9 @@ const getProcessedInput = (code: string) => {
         selection?.removeAllRanges();
         document.body.removeChild(stealthDiv);
 
-        // ── 5단계: TikZ 코드 저장 (체크 시) ──────────────────────────────────
-        if (saveTikzCode) {
-          const blob = new Blob([rawInput], { type: "text/plain;charset=utf-8" });
+        // ── 5단계: TikZ 코드 저장 (동일 원자적 스냅샷 snapshotCode 사용 — 혼합 리비전 원천 차단) ──
+        if (shouldSaveTikz) {
+          const blob = new Blob([exportSnapshot.snapshotCode], { type: "text/plain;charset=utf-8" });
           const txtUrl = URL.createObjectURL(blob);
           const txtA = document.createElement("a");
           txtA.href = txtUrl;
@@ -1241,14 +1421,21 @@ const getProcessedInput = (code: string) => {
           URL.revokeObjectURL(txtUrl);
         }
 
-        // 다운로드 액션 서버 로그
+        setLastExportAudit({
+          editorRevision: exportSnapshot.editorRevision,
+          snapshotSha256: exportSnapshot.snapshotSha256,
+          processedSha256: exportSnapshot.processedSha256,
+          tikzSaved: shouldSaveTikz,
+        });
+
+        // 다운로드 액션 서버 로그 (PNG와 동일한 snapshotCode 기록)
         const durationMs = performance.now() - startTime;
         logUserAction(
           "EXPORT_DOWNLOAD",
           session?.user?.email ?? "",
-          rawInput, // Always pass rawInput to ensure webhook attachment
+          exportSnapshot.snapshotCode,
           durationMs,
-          saveTikzCode // Use saveTikzCode just for display in message (TikZ 포함: O/X)
+          shouldSaveTikz
         );
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1256,21 +1443,26 @@ const getProcessedInput = (code: string) => {
         toast.dismiss(toastId);
         toast.error("고화질 저장 실패: " + msg);
       } finally {
-        setIsHighResDownloading(false);
+        if (exportSeq === exportRequestSeqRef.current) {
+          setIsHighResDownloading(false);
+        }
       }
     };
     img.onerror = () => {
+      if (exportSeq !== exportRequestSeqRef.current) {
+        toast.dismiss(toastId);
+        return;
+      }
       toast.dismiss(toastId);
       toast.error("SVG 로드 실패 — 네트워크 또는 CORS 문제");
       setIsHighResDownloading(false);
     };
-    img.src = `${svgUrl}?t=${Date.now()}`;
+    img.src = `${exportSnapshot.exportSvgUrl}?t=${Date.now()}&rev=${exportSnapshot.editorRevision}`;
   };
 
   // ── 평가원 표준 템플릿 로드 ────────────────────────────────
   const handleLoadTemplate = () => {
-    handleRawInputChange(KICE_TEMPLATE);
-    setDebouncedInput(KICE_TEMPLATE);
+    handleRawInputChange(KICE_TEMPLATE, { immediatePreview: true });
     toast.success("✅ 평가원 표준 템플릿이 로드되었습니다!");
   };
 
@@ -2466,6 +2658,36 @@ const getProcessedInput = (code: string) => {
             <div className="flex items-center gap-2">
               <Eye className="w-3.5 h-3.5 text-zinc-600" />
               <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Live Preview</span>
+              {previewSyncState.hasContent && (
+                <span
+                  data-testid="preview-sync-badge"
+                  data-sync-phase={previewSyncState.syncPhase}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border transition-colors ${
+                    previewSyncState.syncPhase === "synced"
+                      ? "bg-emerald-950/60 border-emerald-700/50 text-emerald-300"
+                      : previewSyncState.syncPhase === "error"
+                      ? "bg-red-950/60 border-red-700/50 text-red-300"
+                      : "bg-amber-950/70 border-amber-600/60 text-amber-300"
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      previewSyncState.syncPhase === "synced"
+                        ? "bg-emerald-400"
+                        : previewSyncState.syncPhase === "error"
+                        ? "bg-red-400"
+                        : "bg-amber-400 animate-pulse"
+                    }`}
+                  />
+                  {previewSyncState.syncPhase === "synced"
+                    ? "코드·미리보기 일치"
+                    : previewSyncState.syncPhase === "debounce-pending"
+                    ? "편집 반영 대기 중..."
+                    : previewSyncState.syncPhase === "rendering"
+                    ? "미리보기 동기화 중..."
+                    : "렌더링 오류"}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -2530,7 +2752,7 @@ const getProcessedInput = (code: string) => {
                   <Button
                     id="btn-download-highres"
                     onClick={handleDownloadHighRes}
-                    disabled={isHighResDownloading || !debouncedInput.trim()}
+                    disabled={isHighResDownloading || !rawInput.trim()}
                     size="sm"
                     className="h-8 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-white text-[11px] font-bold gap-1.5 px-3 shadow shadow-amber-500/30 disabled:opacity-40 border-0"
                   >
@@ -2562,7 +2784,27 @@ const getProcessedInput = (code: string) => {
           </div>
 
           {/* ── Preview Panel ─────────────────────────────── */}
-          <div className="flex-1 rounded-xl border border-zinc-800/60 overflow-auto shadow-2xl shadow-black/40 relative bg-white">
+          <div
+            id="kosmart-live-preview-panel"
+            data-testid="live-preview-panel"
+            data-editor-rev={String(editorRevision)}
+            data-requested-render-rev={String(requestedRenderState.revision)}
+            data-adopted-preview-rev={String(adoptedPreviewState.revision)}
+            data-editor-sha256={previewSyncState.editorInputSha256}
+            data-adopted-preview-sha256={previewSyncState.adoptedInputSha256}
+            data-preview-synced={String(previewSyncState.isPreviewSynced)}
+            data-preview-sync-phase={previewSyncState.syncPhase}
+            data-last-export-sha256={lastExportAudit?.snapshotSha256 ?? ""}
+            data-last-export-rev={lastExportAudit ? String(lastExportAudit.editorRevision) : ""}
+            className="flex-1 rounded-xl border border-zinc-800/60 overflow-auto shadow-2xl shadow-black/40 relative bg-white"
+          >
+            {/* 디바운스 대기 중 오버레이 배너 (편집 중 이전 미리보기 오인 방지) */}
+            {previewSyncState.isDebouncePending && !isRendering && !renderError && (
+              <div className="pointer-events-none absolute top-3 right-3 z-10 flex items-center gap-1.5 rounded-full bg-amber-950/90 border border-amber-500/60 px-3 py-1 text-[11px] font-semibold text-amber-200 shadow-lg">
+                <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
+                에디터 코드 변경 감지 · 미리보기 동기화 대기 중...
+              </div>
+            )}
 
             {/* 로딩 오버레이 */}
             {isRendering && (
@@ -2632,21 +2874,32 @@ const getProcessedInput = (code: string) => {
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    key={svgUrl}
+                    key={`${requestedRenderState.revision}:${svgUrl}`}
                     ref={imgRef}
                     src={svgUrl}
                     alt="TikZ diagram"
+                    data-render-rev={String(requestedRenderState.revision)}
+                    data-render-input-sha256={requestedRenderState.inputSha256}
                     style={{
                       display: "block",
                       maxWidth: "100%",
                       height: "auto",
                       objectFit: "contain",
                     }}
-                    onLoad={handleImgLoad}
-                    onError={() => {
-                      setRenderError("렌더링 실패: TikZ 문법 오류 또는 네트워크 문제");
-                      setIsRendering(false);
-                    }}
+                    onLoad={() =>
+                      handleImgLoadForRevision(
+                        requestedRenderState.revision,
+                        requestedRenderState.inputSha256,
+                        requestedRenderState.processedSha256,
+                        requestedRenderState.svgUrl
+                      )
+                    }
+                    onError={() =>
+                      handleImgErrorForRevision(
+                        requestedRenderState.revision,
+                        requestedRenderState.inputSha256
+                      )
+                    }
                   />
                 </div>
               </div>
